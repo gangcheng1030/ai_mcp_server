@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>设计图片生成判断 Demo</title>
+  <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      background: #f0f2f5;
+      height: 100vh;
+      overflow: hidden;
+    }
+
+    #app { display: flex; flex-direction: column; height: 100vh; }
+
+    /* ── Header ── */
+    .header {
+      background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+      color: #fff;
+      padding: 16px 24px;
+      font-size: 18px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+    .header .dot {
+      width: 10px; height: 10px; border-radius: 50%;
+      background: #4ade80;
+      box-shadow: 0 0 6px #4ade80;
+    }
+
+    /* ── Main layout ── */
+    .main { display: flex; flex: 1; overflow: hidden; }
+
+    /* ── Chat panel (left 60%) ── */
+    .chat-panel {
+      width: 60%;
+      display: flex;
+      flex-direction: column;
+      border-right: 1px solid #e5e7eb;
+      background: #fff;
+    }
+    .chat-messages {
+      flex: 1;
+      overflow-y: auto;
+      padding: 20px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .msg-bubble {
+      max-width: 70%;
+      padding: 12px 16px;
+      border-radius: 16px;
+      font-size: 14px;
+      line-height: 1.6;
+      word-break: break-word;
+    }
+    .msg-bubble.user {
+      align-self: flex-end;
+      background: linear-gradient(135deg, #667eea, #764ba2);
+      color: #fff;
+      border-bottom-right-radius: 4px;
+    }
+    .msg-time {
+      font-size: 11px;
+      color: #9ca3af;
+      margin-top: 4px;
+      text-align: right;
+    }
+
+    /* ── Input bar ── */
+    .input-bar {
+      display: flex;
+      padding: 16px 24px;
+      gap: 12px;
+      border-top: 1px solid #e5e7eb;
+      background: #fafafa;
+    }
+    .input-bar input {
+      flex: 1;
+      padding: 10px 16px;
+      border: 1px solid #d1d5db;
+      border-radius: 8px;
+      font-size: 14px;
+      outline: none;
+      transition: border-color .2s;
+    }
+    .input-bar input:focus { border-color: #667eea; }
+    .input-bar button {
+      padding: 10px 24px;
+      background: linear-gradient(135deg, #667eea, #764ba2);
+      color: #fff;
+      border: none;
+      border-radius: 8px;
+      font-size: 14px;
+      cursor: pointer;
+      transition: opacity .2s;
+    }
+    .input-bar button:hover { opacity: .9; }
+    .input-bar button:disabled { opacity: .5; cursor: not-allowed; }
+
+    /* ── Analysis panel (right 40%) ── */
+    .analysis-panel {
+      width: 40%;
+      display: flex;
+      flex-direction: column;
+      background: #f9fafb;
+    }
+    .analysis-title {
+      padding: 14px 20px;
+      font-size: 15px;
+      font-weight: 600;
+      color: #374151;
+      border-bottom: 1px solid #e5e7eb;
+      background: #fff;
+      flex-shrink: 0;
+    }
+    .analysis-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    /* ── Analysis card ── */
+    .card {
+      background: #fff;
+      border-radius: 12px;
+      padding: 16px;
+      box-shadow: 0 1px 3px rgba(0,0,0,.08);
+      transition: box-shadow .2s;
+    }
+    .card:hover { box-shadow: 0 4px 12px rgba(0,0,0,.1); }
+    .card-msg {
+      font-size: 13px;
+      color: #6b7280;
+      margin-bottom: 10px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .card-result { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+    .badge {
+      display: inline-block;
+      padding: 3px 10px;
+      border-radius: 20px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .badge.yes { background: #dcfce7; color: #166534; }
+    .badge.no  { background: #fee2e2; color: #991b1b; }
+    .badge.discarded { background: #f3f4f6; color: #6b7280; }
+    .badge.failed { background: #fef3c7; color: #92400e; }
+    .badge.pending { background: #e0e7ff; color: #3730a3; }
+    .card-reason { font-size: 13px; color: #374151; line-height: 1.5; }
+
+    /* ── Skeleton loading ── */
+    .skeleton { animation: pulse 1.5s ease-in-out infinite; }
+    .skeleton .skel-bar {
+      height: 14px;
+      border-radius: 4px;
+      background: #e5e7eb;
+      margin-bottom: 8px;
+    }
+    .skeleton .skel-bar:last-child { width: 60%; }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; }
+      50% { opacity: .4; }
+    }
+
+    /* ── Empty state ── */
+    .empty-state {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #9ca3af;
+      font-size: 14px;
+    }
+  </style>
+</head>
+<body>
+<div id="app">
+  <div class="header">
+    <div class="dot"></div>
+    设计图片生成判断 Demo
+  </div>
+
+  <div class="main">
+    <!-- Left: Chat -->
+    <div class="chat-panel">
+      <div class="chat-messages" ref="chatContainer">
+        <div v-if="messages.length === 0" class="empty-state">发送消息开始对话…</div>
+        <div v-for="msg in messages" :key="msg.message_id">
+          <div class="msg-bubble user">{{ msg.content }}</div>
+          <div class="msg-time">{{ formatTime(msg.timestamp) }}</div>
+        </div>
+      </div>
+
+      <div class="input-bar">
+        <input
+          v-model="inputText"
+          @keydown.enter="send"
+          placeholder="输入消息，按 Enter 发送…"
+          :disabled="sending"
+        />
+        <button @click="send" :disabled="sending || !inputText.trim()">发送</button>
+      </div>
+    </div>
+
+    <!-- Right: Analysis -->
+    <div class="analysis-panel">
+      <div class="analysis-title">分析结果</div>
+      <div class="analysis-list" ref="analysisContainer">
+        <div v-if="messages.length === 0" class="empty-state">等待消息…</div>
+        <div v-for="msg in messages" :key="msg.message_id" class="card" :class="{ skeleton: msg.status === 'pending' }">
+          <div class="card-msg">{{ msg.content }}</div>
+
+          <!-- Pending -->
+          <template v-if="msg.status === 'pending'">
+            <div class="skel-bar"></div>
+            <div class="skel-bar"></div>
+          </template>
+
+          <!-- Completed -->
+          <template v-else-if="msg.status === 'completed' && msg.analysis">
+            <div class="card-result">
+              <span class="badge" :class="msg.analysis.answer === 'Yes' ? 'yes' : 'no'">
+                {{ msg.analysis.answer === 'Yes' ? '需要生成' : '无需生成' }}
+              </span>
+            </div>
+            <div class="card-reason">{{ msg.analysis.reason }}</div>
+          </template>
+
+          <!-- Discarded -->
+          <template v-else-if="msg.status === 'discarded'">
+            <div class="card-result">
+              <span class="badge discarded">已丢弃</span>
+            </div>
+            <div class="card-reason">消息已超时，跳过分析</div>
+          </template>
+
+          <!-- Failed -->
+          <template v-else-if="msg.status === 'failed'">
+            <div class="card-result">
+              <span class="badge failed">分析失败</span>
+            </div>
+            <div class="card-reason">服务异常，请稍后重试</div>
+          </template>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const { createApp, ref, nextTick, onMounted, onUnmounted } = Vue
+
+const API_BASE = window.location.origin
+
+function genSessionId() {
+  return 'sess_' + Math.random().toString(36).slice(2, 10)
+}
+
+createApp({
+  setup() {
+    const sessionId = genSessionId()
+    const messages = ref([])
+    const inputText = ref('')
+    const sending = ref(false)
+    const chatContainer = ref(null)
+    const analysisContainer = ref(null)
+
+    const pendingIds = ref(new Set())
+    let pollTimer = null
+
+    function formatTime(ts) {
+      return new Date(ts * 1000).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+    }
+
+    function scrollToBottom() {
+      nextTick(() => {
+        if (chatContainer.value) chatContainer.value.scrollTop = chatContainer.value.scrollHeight
+        if (analysisContainer.value) analysisContainer.value.scrollTop = analysisContainer.value.scrollHeight
+      })
+    }
+
+    async function send() {
+      const text = inputText.value.trim()
+      if (!text) return
+      inputText.value = ''
+      sending.value = true
+
+      try {
+        const res = await fetch(`${API_BASE}/api/chat/send`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ session_id: sessionId, message: text }),
+        })
+        const json = await res.json()
+        if (json.code !== 0) throw new Error(json.message)
+
+        messages.value.push({
+          message_id: json.data.message_id,
+          content: json.data.content,
+          timestamp: json.data.timestamp,
+          status: 'pending',
+          analysis: null,
+        })
+        pendingIds.value.add(json.data.message_id)
+        scrollToBottom()
+      } catch (e) {
+        console.error('发送失败', e)
+      } finally {
+        sending.value = false
+      }
+    }
+
+    async function pollAnalysis() {
+      if (pendingIds.value.size === 0) return
+      const ids = [...pendingIds.value]
+      await Promise.all(ids.map(async (mid) => {
+        try {
+          const res = await fetch(`${API_BASE}/api/chat/analysis/${mid}`)
+          const json = await res.json()
+          if (json.code !== 0) return
+          const data = json.data
+          if (data.status !== 'pending') {
+            const record = messages.value.find(m => m.message_id === mid)
+            if (record) {
+              record.status = data.status
+              record.analysis = data.analysis || null
+            }
+            pendingIds.value.delete(mid)
+          }
+        } catch (e) {
+          console.error('轮询失败', mid, e)
+        }
+      }))
+    }
+
+    onMounted(() => {
+      pollTimer = setInterval(pollAnalysis, 1000)
+    })
+
+    onUnmounted(() => {
+      if (pollTimer) clearInterval(pollTimer)
+    })
+
+    return { messages, inputText, sending, chatContainer, analysisContainer, formatTime, send }
+  }
+}).mount('#app')
+</script>
+</body>
+</html>

@@ -1,0 +1,4 @@
+langchain-core>=0.1.0
+langchain-openai>=0.0.1
+langchain-community>=0.0.10
+openai>=1.0.0
