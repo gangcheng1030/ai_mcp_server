@@ -148,7 +148,7 @@
       text-overflow: ellipsis;
       white-space: nowrap;
     }
-    .card-result { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+    .card-result { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; flex-wrap: wrap; }
     .badge {
       display: inline-block;
       padding: 3px 10px;
@@ -161,7 +161,73 @@
     .badge.discarded { background: #f3f4f6; color: #6b7280; }
     .badge.failed { background: #fef3c7; color: #92400e; }
     .badge.pending { background: #e0e7ff; color: #3730a3; }
+    .badge.generating { background: #dbeafe; color: #1e40af; }
+    .badge.overthrow { background: #fce7f3; color: #9d174d; }
+    .badge.mode { background: #f0fdf4; color: #166534; font-weight: 400; }
     .card-reason { font-size: 13px; color: #374151; line-height: 1.5; }
+
+    /* ── Design summary ── */
+    .card-summary {
+      margin-top: 8px;
+      padding: 8px 12px;
+      background: #f0f9ff;
+      border: 1px solid #bae6fd;
+      border-radius: 8px;
+      font-size: 13px;
+      color: #0c4a6e;
+      line-height: 1.5;
+    }
+
+    /* ── Generated image ── */
+    .card-image {
+      margin-top: 12px;
+      position: relative;
+    }
+    .card-image img {
+      max-width: 100%;
+      border-radius: 8px;
+      border: 1px solid #e5e7eb;
+    }
+    .card-image .image-label {
+      position: absolute;
+      top: 8px;
+      left: 8px;
+      background: rgba(0,0,0,.6);
+      color: #fff;
+      padding: 2px 8px;
+      border-radius: 4px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+
+    /* ── Image error ── */
+    .card-image-error {
+      margin-top: 8px;
+      padding: 8px 12px;
+      background: #fef2f2;
+      border: 1px solid #fecaca;
+      border-radius: 8px;
+      color: #991b1b;
+      font-size: 13px;
+    }
+
+    /* ── Generating spinner ── */
+    .generating-hint {
+      margin-top: 10px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      color: #3b82f6;
+      font-size: 13px;
+    }
+    .spinner {
+      width: 16px; height: 16px;
+      border: 2px solid #93c5fd;
+      border-top-color: #3b82f6;
+      border-radius: 50%;
+      animation: spin .8s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
 
     /* ── Skeleton loading ── */
     .skeleton { animation: pulse 1.5s ease-in-out infinite; }
@@ -222,7 +288,8 @@
       <div class="analysis-title">分析结果</div>
       <div class="analysis-list" ref="analysisContainer">
         <div v-if="messages.length === 0" class="empty-state">等待消息…</div>
-        <div v-for="msg in messages" :key="msg.message_id" class="card" :class="{ skeleton: msg.status === 'pending' }">
+        <div v-for="msg in messages" :key="msg.message_id" class="card"
+             :class="{ skeleton: msg.status === 'pending' }">
           <div class="card-msg">{{ msg.content }}</div>
 
           <!-- Pending -->
@@ -231,14 +298,39 @@
             <div class="skel-bar"></div>
           </template>
 
+          <!-- Generating -->
+          <template v-else-if="msg.status === 'generating'">
+            <div class="card-result">
+              <span class="badge yes">需要生成</span>
+              <span v-if="msg.analysis && msg.analysis.overthrow" class="badge overthrow">推翻设计</span>
+            </div>
+            <div class="card-reason" v-if="msg.analysis">{{ msg.analysis.reason }}</div>
+            <div v-if="msg.analysis && msg.analysis.summary" class="card-summary">
+              设计总结: {{ msg.analysis.summary }}
+            </div>
+            <div class="generating-hint">
+              <div class="spinner"></div>
+              图片生成中…
+            </div>
+          </template>
+
           <!-- Completed -->
           <template v-else-if="msg.status === 'completed' && msg.analysis">
             <div class="card-result">
               <span class="badge" :class="msg.analysis.answer === 'Yes' ? 'yes' : 'no'">
                 {{ msg.analysis.answer === 'Yes' ? '需要生成' : '无需生成' }}
               </span>
+              <span v-if="msg.analysis.overthrow" class="badge overthrow">推翻设计</span>
+              <span v-if="msg.gen_mode" class="badge mode">{{ msg.gen_mode }}</span>
             </div>
             <div class="card-reason">{{ msg.analysis.reason }}</div>
+            <div v-if="msg.analysis.summary" class="card-summary">
+              设计总结: {{ msg.analysis.summary }}
+            </div>
+            <div v-if="msg.image_path" class="card-image">
+              <span class="image-label">{{ msg.image_label }}</span>
+              <img :src="msg.image_path" :alt="msg.image_label" />
+            </div>
           </template>
 
           <!-- Discarded -->
@@ -252,9 +344,12 @@
           <!-- Failed -->
           <template v-else-if="msg.status === 'failed'">
             <div class="card-result">
-              <span class="badge failed">分析失败</span>
+              <span class="badge failed">失败</span>
+              <span v-if="msg.analysis && msg.analysis.overthrow" class="badge overthrow">推翻设计</span>
             </div>
-            <div class="card-reason">服务异常，请稍后重试</div>
+            <div class="card-reason" v-if="msg.analysis">{{ msg.analysis.reason }}</div>
+            <div class="card-reason" v-else>服务异常，请稍后重试</div>
+            <div v-if="msg.image_error" class="card-image-error">{{ msg.image_error }}</div>
           </template>
         </div>
       </div>
@@ -266,6 +361,7 @@
 const { createApp, ref, nextTick, onMounted, onUnmounted } = Vue
 
 const API_BASE = window.location.origin
+const POLL_TIMEOUT_MS = 30000
 
 function genSessionId() {
   return 'sess_' + Math.random().toString(36).slice(2, 10)
@@ -280,7 +376,7 @@ createApp({
     const chatContainer = ref(null)
     const analysisContainer = ref(null)
 
-    const pendingIds = ref(new Set())
+    const pollingIds = ref(new Map())
     let pollTimer = null
 
     function formatTime(ts) {
@@ -315,8 +411,12 @@ createApp({
           timestamp: json.data.timestamp,
           status: 'pending',
           analysis: null,
+          image_path: null,
+          image_label: null,
+          gen_mode: null,
+          image_error: null,
         })
-        pendingIds.value.add(json.data.message_id)
+        pollingIds.value.set(json.data.message_id, Date.now())
         scrollToBottom()
       } catch (e) {
         console.error('发送失败', e)
@@ -326,21 +426,35 @@ createApp({
     }
 
     async function pollAnalysis() {
-      if (pendingIds.value.size === 0) return
-      const ids = [...pendingIds.value]
-      await Promise.all(ids.map(async (mid) => {
+      if (pollingIds.value.size === 0) return
+      const entries = [...pollingIds.value.entries()]
+      await Promise.all(entries.map(async ([mid, startTime]) => {
+        if (Date.now() - startTime > POLL_TIMEOUT_MS) {
+          const record = messages.value.find(m => m.message_id === mid)
+          if (record && (record.status === 'pending' || record.status === 'generating')) {
+            record.status = 'failed'
+            record.image_error = '生成超时'
+          }
+          pollingIds.value.delete(mid)
+          return
+        }
         try {
           const res = await fetch(`${API_BASE}/api/chat/analysis/${mid}`)
           const json = await res.json()
           if (json.code !== 0) return
           const data = json.data
-          if (data.status !== 'pending') {
-            const record = messages.value.find(m => m.message_id === mid)
-            if (record) {
-              record.status = data.status
-              record.analysis = data.analysis || null
-            }
-            pendingIds.value.delete(mid)
+          const record = messages.value.find(m => m.message_id === mid)
+          if (!record) return
+
+          record.status = data.status
+          if (data.analysis) record.analysis = data.analysis
+          if (data.image_path) record.image_path = data.image_path
+          if (data.image_label) record.image_label = data.image_label
+          if (data.gen_mode) record.gen_mode = data.gen_mode
+          if (data.image_error) record.image_error = data.image_error
+
+          if (data.status !== 'pending' && data.status !== 'generating') {
+            pollingIds.value.delete(mid)
           }
         } catch (e) {
           console.error('轮询失败', mid, e)

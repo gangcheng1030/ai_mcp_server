@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
@@ -27,6 +28,33 @@ app.add_middleware(
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
 
 
+def _image_url(image_path: str | None) -> str | None:
+    """Convert filesystem path like outputs/abc123/img_1.png to URL."""
+    if not image_path:
+        return None
+    parts = Path(image_path).parts
+    if len(parts) >= 3 and parts[0] == "outputs":
+        session_id = parts[1]
+        filename = parts[2]
+        return f"/api/images/{session_id}/{filename}"
+    return None
+
+
+def _build_message_data(m: MessageRecord) -> dict:
+    data: dict = {
+        "message_id": m.message_id,
+        "content": m.content,
+        "timestamp": m.timestamp,
+        "status": m.status.value,
+        "analysis": m.analysis.model_dump() if m.analysis else None,
+        "image_path": _image_url(m.image_path),
+        "image_label": m.image_label,
+        "gen_mode": m.gen_mode,
+        "image_error": m.image_error,
+    }
+    return data
+
+
 # ── API routes ──────────────────────────────────────────────
 
 
@@ -36,7 +64,7 @@ async def send_message(req: SendMessageRequest):
     store.add_message(req.session_id, record)
 
     loop = asyncio.get_running_loop()
-    loop.run_in_executor(None, analyze_message, record)
+    loop.run_in_executor(None, analyze_message, record, req.session_id)
 
     return ApiResponse(data={
         "message_id": record.message_id,
@@ -54,6 +82,12 @@ async def get_analysis(message_id: str):
     data: dict = {"status": record.status.value}
     if record.analysis is not None:
         data["analysis"] = record.analysis.model_dump()
+    if record.image_path:
+        data["image_path"] = _image_url(record.image_path)
+        data["image_label"] = record.image_label
+        data["gen_mode"] = record.gen_mode
+    if record.image_error:
+        data["image_error"] = record.image_error
     return ApiResponse(data=data)
 
 
@@ -61,17 +95,16 @@ async def get_analysis(message_id: str):
 async def get_history(session_id: str):
     messages = store.get_history(session_id)
     return ApiResponse(data={
-        "messages": [
-            {
-                "message_id": m.message_id,
-                "content": m.content,
-                "timestamp": m.timestamp,
-                "status": m.status.value,
-                "analysis": m.analysis.model_dump() if m.analysis else None,
-            }
-            for m in messages
-        ]
+        "messages": [_build_message_data(m) for m in messages]
     })
+
+
+@app.get("/api/images/{session_id}/{filename}")
+async def serve_image(session_id: str, filename: str):
+    file_path = Path("outputs") / session_id / filename
+    if not file_path.is_file():
+        raise HTTPException(status_code=404, detail="图片不存在")
+    return FileResponse(str(file_path), media_type="image/png")
 
 
 @app.get("/api/health")

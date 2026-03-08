@@ -80,7 +80,7 @@ def i2i_generate(image=None, image_url=None, prompt="把图中的老虎换成熊
         "input": {"image": filename},
         "prompt": {"value": prompt}
     }
-    resp = requests.post(API_URL, json=payload, timeout=300)
+    resp = requests.post(API_URL, json=payload, timeout=10)
     resp.raise_for_status()
     result = resp.json()
     
@@ -122,7 +122,7 @@ def t2i_generate(prompt: str, output_path: str = "output.png") -> str:
     payload = {
         "sampler": {"value": prompt}
     }
-    resp = requests.post(T2I_API_URL, json=payload, timeout=300)
+    resp = requests.post(T2I_API_URL, json=payload, timeout=10)
     resp.raise_for_status()
     result = resp.json()
 

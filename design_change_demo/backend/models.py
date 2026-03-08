@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 class AnalysisStatus(str, Enum):
     PENDING = "pending"
+    GENERATING = "generating"
     COMPLETED = "completed"
     DISCARDED = "discarded"
     FAILED = "failed"
@@ -23,6 +24,9 @@ class SendMessageRequest(BaseModel):
 class AnalysisResult(BaseModel):
     answer: str
     reason: str
+    overthrow: bool = False
+    referenced_image: Optional[str] = None
+    summary: Optional[str] = None
 
 
 class MessageRecord(BaseModel):
@@ -31,6 +35,10 @@ class MessageRecord(BaseModel):
     timestamp: float = Field(default_factory=time.time)
     status: AnalysisStatus = AnalysisStatus.PENDING
     analysis: Optional[AnalysisResult] = None
+    image_path: Optional[str] = None
+    image_error: Optional[str] = None
+    gen_mode: Optional[str] = None
+    image_label: Optional[str] = None
 
 
 class ApiResponse(BaseModel):
