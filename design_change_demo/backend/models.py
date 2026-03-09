@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 
 
 class AnalysisStatus(str, Enum):
+    TRANSCRIBING = "transcribing"
     PENDING = "pending"
     GENERATING = "generating"
     COMPLETED = "completed"
@@ -27,6 +28,8 @@ class AnalysisResult(BaseModel):
     overthrow: bool = False
     referenced_image: Optional[str] = None
     summary: Optional[str] = None
+    suggestion: Optional[str] = None
+    rule_violated: bool = False
 
 
 class MessageRecord(BaseModel):
@@ -39,6 +42,9 @@ class MessageRecord(BaseModel):
     image_error: Optional[str] = None
     gen_mode: Optional[str] = None
     image_label: Optional[str] = None
+    msg_type: str = "text"
+    audio_path: Optional[str] = None
+    transcript: Optional[str] = None
 
 
 class ApiResponse(BaseModel):

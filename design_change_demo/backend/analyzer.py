@@ -11,12 +11,13 @@ from openai import OpenAI
 from models import AnalysisResult, AnalysisStatus, MessageRecord
 from store import store
 from flux import t2i_generate, i2i_generate
+from transcriber import transcribe
 
 logger = logging.getLogger(__name__)
 
-DISCARD_THRESHOLD_SECONDS = 5
+DISCARD_THRESHOLD_SECONDS = 10
 
-SYSTEM_PROMPT_TEMPLATE = """你是一个设计助手。你的任务是分析用户对话，确定是否需要生成设计图片。只有当设计需求初步确立或设计变更时，才需要生成设计图片。
+SYSTEM_PROMPT_TEMPLATE = """你是一个设计助手。你的任务是分析用户对话，确定是否需要生成设计图片。当用户提出设计请求时，answer 应为 "Yes"。设计请求包括但不限于：要求创作或设计某样东西（如"做个logo""设计一张海报""画一个图标"），指定具体设计属性（如颜色、字体、风格、布局、尺寸、形状、内容等），或对已有设计进行修改。仅当消息是与设计完全无关的闲聊、问候，或违反规则时，answer 才为 "No"。
 
 # 输出格式要求:
 你的每次回复必须严格以JSON格式输出，包含以下字段：
@@ -25,6 +26,8 @@ SYSTEM_PROMPT_TEMPLATE = """你是一个设计助手。你的任务是分析用�
 - overthrow: true 或 false，用户是否想否定并废弃之前的设计方向（详见规则 1）
 - referenced_image: 用户点名引用的图片标签（如"图2"），未明确指定时为 null
 - summary: 当 answer 为 "Yes" 时，提供用于生图的设计描述（具体总结方式见规则 7）。当 answer 为 "No" 时为 null
+- suggestion: 当 answer 为 "Yes" 时，对 summary 作为生图 prompt 的改善建议（详见规则 8）。当 answer 为 "No" 时为 null
+- rule_violated: true 或 false，当消息违反图片存在性规则（规则 3）或单图片引用规则（规则 4）时为 true，否则为 false
 
 # 规则
 1. overthrow 判断：当用户明确否定之前的设计方向、想要废弃已有方案时为 true，否则为 false。典型表述："推翻之前的设计""不要之前的方案了""之前的全部作废""从零开始重新设计"。核心语义是对设计方向本身（如颜色、风格、布局等决策）的否定。
@@ -37,34 +40,42 @@ SYSTEM_PROMPT_TEMPLATE = """你是一个设计助手。你的任务是分析用�
    - 推翻（overthrow=true）：否定的是设计方向（颜色、风格、布局等决策），用户不想沿用之前的设计思路
    - 再设计（overthrow=false）：否定的是生成效果（构图、细节、美观度等），用户认可设计方向但对当前这张图不满意
 7. summary 总结规则：当 answer 为 "Yes" 时，根据场景分三种情况：
-   a) referenced_image 为 null 且非再设计（文生图场景）：对下方"历史设计需求上下文"中的所有内容进行语义总结。如果存在冲突（如先说"背景色为黄色"后说"背景色改为绿色"），以后者为准进行合并。summary 应是一段完整的、可直接用于生成图片的设计描述。
+   a) referenced_image 为 null 且非再设计（文生图场景）：对下方"历史设计需求上下文"中与设计相关的内容进行语义总结，忽略其中与设计无关的闲聊、问候、流程性讨论等。如果存在冲突（如先说"背景色为黄色"后说"背景色改为绿色"），以后者为准进行合并。summary 应是一段完整的、可直接用于生成图片的设计描述。
    b) referenced_image 不为 null（图生图场景）：仅总结当前消息中的修改意图，去除图片引用表述（如"在图2的基础上"、"基于图3"等）。summary 应是纯粹的修改描述，不包含对图片的引用。
-   c) 再设计场景：对历史设计需求上下文进行语义总结（同 a），但 summary 中不应包含"再设计""再来一张""重新生成"等指令性表述，只保留实际的设计需求描述。
+   c) 再设计场景：对历史设计需求上下文中与设计相关的内容进行语义总结（同 a），忽略与设计无关的内容，且 summary 中不应包含"再设计""再来一张""重新生成"等指令性表述，只保留实际的设计需求描述。
+8. suggestion 规则：当 answer 为 "Yes" 时，分析 summary 作为生图 prompt 的完整性和质量，给出改善建议。建议应针对以下方面：
+   - 缺失的关键信息（如未指定尺寸、风格、背景等）
+   - 模糊的描述（如"好看的"可细化为具体风格）
+   - 可补充的细节（如光影、质感、构图等）
+   建议应简洁实用，1-3 条，以分号分隔。当 answer 为 "No" 时为 null。
 
 # 参考示例
 1. 今天我们讨论下挚文新logo的设计。
-{"answer": "No", "reason": "仅在讨论阶段，尚未确立具体设计需求", "overthrow": false, "referenced_image": null, "summary": null}
+{"answer": "No", "reason": "仅在讨论阶段，尚未确立具体设计需求", "overthrow": false, "referenced_image": null, "summary": null, "suggestion": null, "rule_violated": false}
 
 2. 我觉得新logo使用红色比较好。
-{"answer": "Yes", "reason": "明确提出了颜色偏好，属于设计需求确立", "overthrow": false, "referenced_image": null, "summary": "设计一个红色的新logo"}
+{"answer": "Yes", "reason": "明确提出了颜色偏好，属于设计需求确立", "overthrow": false, "referenced_image": null, "summary": "设计一个红色的新logo", "suggestion": "建议补充logo的风格（如扁平化、3D立体等）、背景色以及文字内容", "rule_violated": false}
 
 3. 不要之前的方案了，重新设计一个蓝色logo。
-{"answer": "Yes", "reason": "推翻之前方案并提出新需求", "overthrow": true, "referenced_image": null, "summary": "设计一个蓝色的logo"}
+{"answer": "Yes", "reason": "推翻之前方案并提出新需求", "overthrow": true, "referenced_image": null, "summary": "设计一个蓝色的logo", "suggestion": "建议补充logo的具体样式、字体风格以及期望的整体视觉效果", "rule_violated": false}
 
 4. 在图2的基础上把字体改大一些。
-{"answer": "Yes", "reason": "基于已有图片进行修改", "overthrow": false, "referenced_image": "图2", "summary": "把字体改大一些"}
+{"answer": "Yes", "reason": "基于已有图片进行修改", "overthrow": false, "referenced_image": "图2", "summary": "把字体改大一些", "suggestion": "可指定字体放大的程度（如放大到多少号、放大多少倍），以便更精确地调整", "rule_violated": false}
 
 5. 结合图1和图3的风格。
-{"answer": "No", "reason": "每次只能引用一张图片，不支持同时引用多张", "overthrow": false, "referenced_image": null, "summary": null}
+{"answer": "No", "reason": "每次只能引用一张图片，不支持同时引用多张", "overthrow": false, "referenced_image": null, "summary": null, "suggestion": null, "rule_violated": true}
 
 6. 参考图1，把logo颜色改为红色并加上阴影效果。
-{"answer": "Yes", "reason": "基于已有图片进行修改", "overthrow": false, "referenced_image": "图1", "summary": "把logo颜色改为红色并加上阴影效果"}
+{"answer": "Yes", "reason": "基于已有图片进行修改", "overthrow": false, "referenced_image": "图1", "summary": "把logo颜色改为红色并加上阴影效果", "suggestion": "可补充阴影的方向、颜色和模糊程度等细节", "rule_violated": false}
 
 7. 这张不太好看，再来一张吧。
-{"answer": "Yes", "reason": "用户对生成效果不满意，要求按现有设计方向重新生成", "overthrow": false, "referenced_image": null, "summary": "设计一个红色的圆形logo"}
+{"answer": "Yes", "reason": "用户对生成效果不满意，要求按现有设计方向重新生成", "overthrow": false, "referenced_image": null, "summary": "设计一个红色的圆形logo", "suggestion": "建议补充更多视觉细节（如纹理、光影效果），有助于提升生成质量", "rule_violated": false}
 
 8. 之前的方案不行，全部推翻。
-{"answer": "No", "reason": "用户否定了之前的设计方向，但未提出新的设计需求", "overthrow": true, "referenced_image": null, "summary": null}
+{"answer": "No", "reason": "用户否定了之前的设计方向，但未提出新的设计需求", "overthrow": true, "referenced_image": null, "summary": null, "suggestion": null, "rule_violated": false}
+
+9. 在图5的基础上修改背景色。（假设图5不存在）
+{"answer": "No", "reason": "图5不在当前已有图片列表中", "overthrow": false, "referenced_image": "图5", "summary": null, "suggestion": null, "rule_violated": true}
 
 请开始吧！
 
@@ -72,7 +83,7 @@ SYSTEM_PROMPT_TEMPLATE = """你是一个设计助手。你的任务是分析用�
 {image_list}
 
 # 历史设计需求上下文
-以下是本次会话中已确立的设计需求（按时间顺序），当前消息也包含在内：
+以下是本次会话中的讨论（按时间顺序），当前消息也包含在内。注意：其中可能包含与设计无关的闲聊或讨论，总结 summary 时请仅提取与设计相关的信息。
 {context_messages}"""
 
 _client: OpenAI | None = None
@@ -150,6 +161,8 @@ def analyze_message(record: MessageRecord, session_id: str) -> None:
             overthrow=result.get("overthrow", False),
             referenced_image=result.get("referenced_image"),
             summary=result.get("summary"),
+            suggestion=result.get("suggestion"),
+            rule_violated=result.get("rule_violated", False),
         )
 
     except json.JSONDecodeError:
@@ -229,3 +242,27 @@ def analyze_message(record: MessageRecord, session_id: str) -> None:
             logger.exception("生图失败, message_id=%s", record.message_id)
             record.status = AnalysisStatus.FAILED
             record.image_error = "图片生成失败，请稍后重试"
+
+
+def process_voice_message(record: MessageRecord, session_id: str) -> None:
+    """语音消息处理入口：转写 → 分析。"""
+    try:
+        text = transcribe(record.audio_path)
+    except Exception:
+        logger.exception("语音转写失败, message_id=%s", record.message_id)
+        record.status = AnalysisStatus.FAILED
+        record.image_error = "语音转写失败"
+        return
+
+    if not text:
+        logger.info("消息 %s: 转写结果为空，直接结束", record.message_id)
+        record.transcript = ""
+        record.status = AnalysisStatus.COMPLETED
+        return
+
+    record.transcript = text
+    record.content = text
+    record.timestamp = time.time()
+    record.status = AnalysisStatus.PENDING
+
+    analyze_message(record, session_id)

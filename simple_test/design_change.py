@@ -2,7 +2,7 @@ import json
 from openai import OpenAI
 
 client = OpenAI(
-    api_key="sk-52bc8865199a4460bf9885f5ea3eaa98",
+    api_key="",
     base_url="https://api.deepseek.com",
 )
 

@@ -5,14 +5,14 @@ import logging
 import os
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 
-from models import ApiResponse, MessageRecord, SendMessageRequest
+from models import AnalysisStatus, ApiResponse, MessageRecord, SendMessageRequest
 from store import store
-from analyzer import analyze_message
+from analyzer import analyze_message, process_voice_message
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 
@@ -40,6 +40,17 @@ def _image_url(image_path: str | None) -> str | None:
     return None
 
 
+def _audio_url(audio_path: str | None) -> str | None:
+    if not audio_path:
+        return None
+    parts = Path(audio_path).parts
+    if len(parts) >= 3 and parts[0] == "outputs":
+        session_id = parts[1]
+        filename = parts[2]
+        return f"/api/audio/{session_id}/{filename}"
+    return None
+
+
 def _build_message_data(m: MessageRecord) -> dict:
     data: dict = {
         "message_id": m.message_id,
@@ -51,8 +62,21 @@ def _build_message_data(m: MessageRecord) -> dict:
         "image_label": m.image_label,
         "gen_mode": m.gen_mode,
         "image_error": m.image_error,
+        "msg_type": m.msg_type,
+        "audio_url": _audio_url(m.audio_path) if m.msg_type == "voice" else None,
+        "transcript": m.transcript,
     }
     return data
+
+
+# ── Startup ──────────────────────────────────────────────────
+
+
+@app.on_event("startup")
+async def preload_whisper():
+    from transcriber import preload
+    loop = asyncio.get_running_loop()
+    await loop.run_in_executor(None, preload)
 
 
 # ── API routes ──────────────────────────────────────────────
@@ -73,6 +97,35 @@ async def send_message(req: SendMessageRequest):
     })
 
 
+@app.post("/api/chat/send_voice")
+async def send_voice(session_id: str = Form(...), file: UploadFile = File(...)):
+    record = MessageRecord(
+        content="",
+        msg_type="voice",
+        status=AnalysisStatus.TRANSCRIBING,
+    )
+
+    voice_dir = Path("outputs") / session_id
+    voice_dir.mkdir(parents=True, exist_ok=True)
+    audio_filename = f"voice_{record.message_id}.webm"
+    audio_path = voice_dir / audio_filename
+    audio_bytes = await file.read()
+    audio_path.write_bytes(audio_bytes)
+    record.audio_path = str(audio_path)
+
+    store.add_message(session_id, record)
+
+    loop = asyncio.get_running_loop()
+    loop.run_in_executor(None, process_voice_message, record, session_id)
+
+    return ApiResponse(data={
+        "message_id": record.message_id,
+        "msg_type": "voice",
+        "audio_url": f"/api/audio/{session_id}/{audio_filename}",
+        "timestamp": record.timestamp,
+    })
+
+
 @app.get("/api/chat/analysis/{message_id}")
 async def get_analysis(message_id: str):
     record = store.get_message(message_id)
@@ -88,6 +141,10 @@ async def get_analysis(message_id: str):
         data["gen_mode"] = record.gen_mode
     if record.image_error:
         data["image_error"] = record.image_error
+    if record.msg_type == "voice":
+        data["msg_type"] = "voice"
+        data["audio_url"] = _audio_url(record.audio_path)
+        data["transcript"] = record.transcript
     return ApiResponse(data=data)
 
 
@@ -105,6 +162,14 @@ async def serve_image(session_id: str, filename: str):
     if not file_path.is_file():
         raise HTTPException(status_code=404, detail="图片不存在")
     return FileResponse(str(file_path), media_type="image/png")
+
+
+@app.get("/api/audio/{session_id}/{filename}")
+async def serve_audio(session_id: str, filename: str):
+    file_path = Path("outputs") / session_id / filename
+    if not file_path.is_file():
+        raise HTTPException(status_code=404, detail="音频不存在")
+    return FileResponse(str(file_path), media_type="audio/webm")
 
 
 @app.get("/api/health")

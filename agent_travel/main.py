@@ -5,7 +5,7 @@ from available_tools import available_tools
 
 # --- 1. 配置LLM客户端 ---
 # 请根据您使用的服务，将这里替换成对应的凭证和地址
-API_KEY = "sk-52bc8865199a4460bf9885f5ea3eaa98"
+API_KEY = ""
 BASE_URL = "https://api.deepseek.com/v1"
 MODEL_ID = "deepseek-chat"
 

@@ -89,14 +89,35 @@ class MessageStore:
     def get_context_messages(self, session_id: str) -> list[str]:
         with self._lock:
             sess = self._get_session(session_id)
+            msgs = sess.messages[sess.last_overthrow_index:]
+
+            last_img_idx = -1
+            for i in range(len(msgs) - 1, -1, -1):
+                if msgs[i].image_path is not None:
+                    last_img_idx = i
+                    break
+
             result: list[str] = []
-            for msg in sess.messages[sess.last_overthrow_index:]:
-                if (
-                    msg.analysis is not None
-                    and msg.analysis.answer == "Yes"
-                    and msg.analysis.referenced_image is None
-                ):
-                    result.append(msg.content)
+            if last_img_idx >= 0:
+                img_msg = msgs[last_img_idx]
+                if img_msg.analysis is not None and img_msg.analysis.summary:
+                    result.append(img_msg.analysis.summary)
+                for msg in msgs[last_img_idx + 1:]:
+                    if (
+                        msg.analysis is not None
+                        and msg.analysis.referenced_image is None
+                        and not msg.analysis.rule_violated
+                    ):
+                        result.append(msg.content)
+            else:
+                for msg in msgs:
+                    if (
+                        msg.analysis is not None
+                        and msg.analysis.referenced_image is None
+                        and not msg.analysis.rule_violated
+                    ):
+                        result.append(msg.content)
+
             return result
 
 

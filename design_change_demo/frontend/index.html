@@ -252,6 +252,76 @@
       color: #9ca3af;
       font-size: 14px;
     }
+
+    /* ── 语音按钮 ── */
+    .input-bar .voice-btn {
+      width: 44px;
+      height: 44px;
+      padding: 0;
+      border-radius: 50%;
+      border: none;
+      background: linear-gradient(135deg, #667eea, #764ba2);
+      color: #fff;
+      font-size: 18px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: all .2s;
+      flex-shrink: 0;
+    }
+    .input-bar .voice-btn:active, .input-bar .voice-btn.recording {
+      background: #ef4444;
+      transform: scale(1.1);
+    }
+    .input-bar .voice-btn:disabled { opacity: .5; cursor: not-allowed; }
+
+    /* ── 录音指示 ── */
+    .recording-hint {
+      color: #ef4444;
+      font-size: 13px;
+      font-weight: 600;
+      animation: pulse 1s ease-in-out infinite;
+    }
+
+    /* ── 语音气泡 ── */
+    .msg-bubble.voice {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+    }
+    .msg-bubble.voice .play-icon {
+      font-size: 18px;
+    }
+    .msg-bubble.voice .voice-duration {
+      font-size: 12px;
+      opacity: .8;
+    }
+
+    /* ── 转写文字 ── */
+    .msg-transcript {
+      font-size: 12px;
+      color: #6b7280;
+      margin-top: 4px;
+      max-width: 70%;
+      align-self: flex-end;
+    }
+
+    /* ── 转写中状态（分析面板） ── */
+    .badge.transcribing { background: #fef3c7; color: #92400e; }
+
+    /* ── Prompt 改善建议 ── */
+    .card-suggestion {
+      margin-top: 8px;
+      padding: 8px 12px;
+      background: #fffbeb;
+      border: 1px solid #fde68a;
+      border-radius: 8px;
+      font-size: 13px;
+      color: #92400e;
+      line-height: 1.5;
+    }
   </style>
 </head>
 <body>
@@ -267,7 +337,15 @@
       <div class="chat-messages" ref="chatContainer">
         <div v-if="messages.length === 0" class="empty-state">发送消息开始对话…</div>
         <div v-for="msg in messages" :key="msg.message_id">
-          <div class="msg-bubble user">{{ msg.content }}</div>
+          <div v-if="msg.msg_type !== 'voice'" class="msg-bubble user">{{ msg.content }}</div>
+          <div v-else class="msg-bubble user voice" @click="playAudio(msg)">
+            <span class="play-icon">{{ msg._playing ? '⏸' : '▶' }}</span>
+            <span>语音消息</span>
+            <span v-if="msg._duration" class="voice-duration">{{ msg._duration }}″</span>
+          </div>
+          <div v-if="msg.msg_type === 'voice' && msg.transcript" class="msg-transcript">
+            转写: {{ msg.transcript }}
+          </div>
           <div class="msg-time">{{ formatTime(msg.timestamp) }}</div>
         </div>
       </div>
@@ -277,9 +355,16 @@
           v-model="inputText"
           @keydown.enter="send"
           placeholder="输入消息，按 Enter 发送…"
-          :disabled="sending"
+          :disabled="sending || recording"
         />
-        <button @click="send" :disabled="sending || !inputText.trim()">发送</button>
+        <button @click="send" :disabled="sending || !inputText.trim() || recording">发送</button>
+        <button
+          class="voice-btn"
+          :class="{ recording: recording }"
+          @click="toggleRecording"
+          :disabled="sending"
+        >🎤</button>
+        <span v-if="recording" class="recording-hint">录音中…</span>
       </div>
     </div>
 
@@ -292,8 +377,19 @@
              :class="{ skeleton: msg.status === 'pending' }">
           <div class="card-msg">{{ msg.content }}</div>
 
+          <!-- Transcribing -->
+          <template v-if="msg.status === 'transcribing'">
+            <div class="card-result">
+              <span class="badge transcribing">语音转写中</span>
+            </div>
+            <div class="generating-hint">
+              <div class="spinner"></div>
+              正在识别语音…
+            </div>
+          </template>
+
           <!-- Pending -->
-          <template v-if="msg.status === 'pending'">
+          <template v-else-if="msg.status === 'pending'">
             <div class="skel-bar"></div>
             <div class="skel-bar"></div>
           </template>
@@ -308,10 +404,21 @@
             <div v-if="msg.analysis && msg.analysis.summary" class="card-summary">
               设计总结: {{ msg.analysis.summary }}
             </div>
+            <div v-if="msg.analysis && msg.analysis.suggestion" class="card-suggestion">
+              改善建议: {{ msg.analysis.suggestion }}
+            </div>
             <div class="generating-hint">
               <div class="spinner"></div>
               图片生成中…
             </div>
+          </template>
+
+          <!-- Completed: voice with empty transcript -->
+          <template v-else-if="msg.status === 'completed' && !msg.analysis && msg.msg_type === 'voice'">
+            <div class="card-result">
+              <span class="badge no">无需生成</span>
+            </div>
+            <div class="card-reason">语音内容为空，无需分析</div>
           </template>
 
           <!-- Completed -->
@@ -326,6 +433,9 @@
             <div class="card-reason">{{ msg.analysis.reason }}</div>
             <div v-if="msg.analysis.summary" class="card-summary">
               设计总结: {{ msg.analysis.summary }}
+            </div>
+            <div v-if="msg.analysis.suggestion" class="card-suggestion">
+              改善建议: {{ msg.analysis.suggestion }}
             </div>
             <div v-if="msg.image_path" class="card-image">
               <span class="image-label">{{ msg.image_label }}</span>
@@ -361,7 +471,7 @@
 const { createApp, ref, nextTick, onMounted, onUnmounted } = Vue
 
 const API_BASE = window.location.origin
-const POLL_TIMEOUT_MS = 30000
+const POLL_TIMEOUT_MS = 120000
 
 function genSessionId() {
   return 'sess_' + Math.random().toString(36).slice(2, 10)
@@ -378,6 +488,11 @@ createApp({
 
     const pollingIds = ref(new Map())
     let pollTimer = null
+
+    const recording = ref(false)
+    let mediaRecorder = null
+    let audioChunks = []
+    let currentAudio = null
 
     function formatTime(ts) {
       return new Date(ts * 1000).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
@@ -415,6 +530,11 @@ createApp({
           image_label: null,
           gen_mode: null,
           image_error: null,
+          msg_type: 'text',
+          audio_url: null,
+          transcript: null,
+          _playing: false,
+          _duration: null,
         })
         pollingIds.value.set(json.data.message_id, Date.now())
         scrollToBottom()
@@ -452,14 +572,133 @@ createApp({
           if (data.image_label) record.image_label = data.image_label
           if (data.gen_mode) record.gen_mode = data.gen_mode
           if (data.image_error) record.image_error = data.image_error
+          if (data.transcript) {
+            record.transcript = data.transcript
+            record.content = data.transcript
+          }
+          if (data.audio_url) record.audio_url = data.audio_url
 
-          if (data.status !== 'pending' && data.status !== 'generating') {
+          if (data.status !== 'pending' && data.status !== 'generating' && data.status !== 'transcribing') {
             pollingIds.value.delete(mid)
           }
         } catch (e) {
           console.error('轮询失败', mid, e)
         }
       }))
+    }
+
+    async function startRecording() {
+      if (recording.value) return
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+        mediaRecorder = new MediaRecorder(stream, { mimeType: 'audio/webm;codecs=opus' })
+        audioChunks = []
+
+        mediaRecorder.ondataavailable = (e) => {
+          if (e.data.size > 0) audioChunks.push(e.data)
+        }
+
+        mediaRecorder.onstop = async () => {
+          stream.getTracks().forEach(t => t.stop())
+          const blob = new Blob(audioChunks, { type: 'audio/webm' })
+          if (blob.size < 1000) return
+          await sendVoice(blob)
+        }
+
+        mediaRecorder.start()
+        recording.value = true
+      } catch (e) {
+        console.error('无法获取麦克风权限', e)
+      }
+    }
+
+    function stopRecording() {
+      if (!recording.value || !mediaRecorder) return
+      mediaRecorder.stop()
+      recording.value = false
+    }
+
+    function toggleRecording() {
+      if (recording.value) {
+        stopRecording()
+      } else {
+        startRecording()
+      }
+    }
+
+    async function sendVoice(blob) {
+      sending.value = true
+      try {
+        const formData = new FormData()
+        formData.append('session_id', sessionId)
+        formData.append('file', blob, 'voice.webm')
+
+        const res = await fetch(`${API_BASE}/api/chat/send_voice`, {
+          method: 'POST',
+          body: formData,
+        })
+        const json = await res.json()
+        if (json.code !== 0) throw new Error(json.message)
+
+        messages.value.push({
+          message_id: json.data.message_id,
+          content: '',
+          msg_type: 'voice',
+          audio_url: json.data.audio_url,
+          transcript: null,
+          timestamp: json.data.timestamp,
+          status: 'transcribing',
+          analysis: null,
+          image_path: null,
+          image_label: null,
+          gen_mode: null,
+          image_error: null,
+          _playing: false,
+          _duration: null,
+        })
+        const pushed = messages.value[messages.value.length - 1]
+        loadDuration(pushed)
+        pollingIds.value.set(json.data.message_id, Date.now())
+        scrollToBottom()
+      } catch (e) {
+        console.error('发送语音失败', e)
+      } finally {
+        sending.value = false
+      }
+    }
+
+    function loadDuration(msg) {
+      if (!msg.audio_url) return
+      const audio = new Audio(API_BASE + msg.audio_url)
+      audio.onloadedmetadata = () => {
+        msg._duration = Math.round(audio.duration)
+      }
+    }
+
+    function playAudio(msg) {
+      if (!msg.audio_url) return
+
+      if (msg._playing && currentAudio) {
+        currentAudio.pause()
+        currentAudio = null
+        msg._playing = false
+        return
+      }
+
+      if (currentAudio) {
+        currentAudio.pause()
+        const prev = messages.value.find(m => m._playing)
+        if (prev) prev._playing = false
+      }
+
+      const audio = new Audio(API_BASE + msg.audio_url)
+      audio.onloadedmetadata = () => {
+        if (!msg._duration) msg._duration = Math.round(audio.duration)
+      }
+      audio.onended = () => { msg._playing = false; currentAudio = null }
+      audio.play()
+      msg._playing = true
+      currentAudio = audio
     }
 
     onMounted(() => {
@@ -470,7 +709,11 @@ createApp({
       if (pollTimer) clearInterval(pollTimer)
     })
 
-    return { messages, inputText, sending, chatContainer, analysisContainer, formatTime, send }
+    return {
+      messages, inputText, sending, chatContainer, analysisContainer,
+      formatTime, send,
+      recording, toggleRecording, playAudio,
+    }
   }
 }).mount('#app')
 </script>
