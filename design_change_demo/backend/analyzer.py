@@ -91,16 +91,19 @@ SYSTEM_PROMPT_TEMPLATE = """你是一个设计助手。你的任务是分析用�
 以下是本次会话中的讨论（按时间顺序），当前消息也包含在内。注意：其中可能包含与设计无关的闲聊或讨论，总结 summary 时请仅提取与设计相关的信息。
 {context_messages}"""
 
+LLM_API_KEY = os.environ.get("LLM_API_KEY", "")
+LLM_BASE_URL = os.environ.get("LLM_BASE_URL", "https://api.deepseek.com")
+LLM_MODEL = os.environ.get("LLM_MODEL", "deepseek-chat")
+
 _client: OpenAI | None = None
 
 
 def _get_client() -> OpenAI:
     global _client
     if _client is None:
-        api_key = os.environ.get("DEEPSEEK_API_KEY", "")
-        if not api_key:
-            raise RuntimeError("DEEPSEEK_API_KEY 环境变量未设置")
-        _client = OpenAI(api_key=api_key, base_url="https://api.deepseek.com")
+        if not LLM_API_KEY:
+            raise RuntimeError("LLM_API_KEY 环境变量未设置")
+        _client = OpenAI(api_key=LLM_API_KEY, base_url=LLM_BASE_URL)
     return _client
 
 
@@ -143,7 +146,7 @@ def analyze_message(record: MessageRecord, session_id: str) -> None:
 
         start = time.time()
         response = client.chat.completions.create(
-            model="deepseek-chat",
+            model=LLM_MODEL,
             messages=[
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": record.content},
@@ -232,6 +235,19 @@ def analyze_message(record: MessageRecord, session_id: str) -> None:
                 t2i_generate(prompt, output_path)
             else:
                 i2i_generate(image=ref_path, prompt=prompt, output_path=output_path)
+
+            if mode == "i2i" and analysis.referenced_image:
+                ref_msg = store.get_image_message_by_label(
+                    session_id, analysis.referenced_image
+                )
+                if ref_msg and ref_msg.accumulated_summary:
+                    record.accumulated_summary = _join_prompts(
+                        [ref_msg.accumulated_summary, prompt]
+                    )
+                else:
+                    record.accumulated_summary = prompt
+            else:
+                record.accumulated_summary = prompt
 
             record.image_path = output_path
             record.gen_mode = mode

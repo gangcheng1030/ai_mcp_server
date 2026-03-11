@@ -76,6 +76,18 @@ class MessageStore:
         with self._lock:
             return self._get_session(session_id).gen_lock
 
+    def get_image_message_by_label(self, session_id: str, label: str) -> Optional[MessageRecord]:
+        """根据图片标签查找生成该图片的 MessageRecord。"""
+        with self._lock:
+            sess = self._get_session(session_id)
+            for img in sess.image_history:
+                if img["label"] == label:
+                    target_id = img["message_id"]
+                    for msg in sess.messages:
+                        if msg.message_id == target_id:
+                            return msg
+        return None
+
     # ── new methods ────────────────────────────────────────────
 
     def mark_overthrow(self, session_id: str, message_id: str) -> None:
@@ -100,7 +112,9 @@ class MessageStore:
             result: list[str] = []
             if last_img_idx >= 0:
                 img_msg = msgs[last_img_idx]
-                if img_msg.analysis is not None and img_msg.analysis.summary:
+                if img_msg.accumulated_summary:
+                    result.append(img_msg.accumulated_summary)
+                elif img_msg.analysis is not None and img_msg.analysis.summary:
                     result.append(img_msg.analysis.summary)
                 for msg in msgs[last_img_idx + 1:]:
                     if (

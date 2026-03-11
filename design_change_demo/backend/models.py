@@ -51,6 +51,7 @@ class MessageRecord(BaseModel):
     msg_type: str = "text"
     audio_path: Optional[str] = None
     transcript: Optional[str] = None
+    accumulated_summary: Optional[str] = None
 
 
 class ApiResponse(BaseModel):
