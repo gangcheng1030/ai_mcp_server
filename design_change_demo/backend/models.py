@@ -22,6 +22,11 @@ class SendMessageRequest(BaseModel):
     message: str
 
 
+class SuggestionDimension(BaseModel):
+    question: str
+    options: list[str]
+
+
 class AnalysisResult(BaseModel):
     answer: str
     reason: str
@@ -29,6 +34,7 @@ class AnalysisResult(BaseModel):
     referenced_image: Optional[str] = None
     summary: Optional[str] = None
     suggestion: Optional[str] = None
+    suggestion_prompts: Optional[list[SuggestionDimension]] = None
     rule_violated: bool = False
 
 

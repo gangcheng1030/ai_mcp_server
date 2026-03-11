@@ -322,6 +322,74 @@
       color: #92400e;
       line-height: 1.5;
     }
+
+    /* ── Suggestion Prompts 列表（浅紫色系，与黄色 .card-suggestion 区分） ── */
+    .suggestion-prompts {
+      margin-top: 8px;
+      padding: 8px 12px;
+      background: #f5f3ff;
+      border: 1px solid #ddd6fe;
+      border-radius: 8px;
+    }
+    .suggestion-prompts .sp-title {
+      font-size: 13px;
+      color: #5b21b6;
+      font-weight: 600;
+      margin-bottom: 6px;
+    }
+    .suggestion-prompts .sp-dimension {
+      margin-bottom: 10px;
+    }
+    .suggestion-prompts .sp-dimension:last-child {
+      margin-bottom: 0;
+    }
+    .suggestion-prompts .sp-question {
+      font-size: 13px;
+      color: #5b21b6;
+      font-weight: 600;
+      margin-bottom: 4px;
+    }
+    .suggestion-prompts .sp-options {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .suggestion-prompts .sp-option {
+      padding: 4px 10px;
+      border: 1px solid #ddd6fe;
+      border-radius: 16px;
+      font-size: 12px;
+      color: #4c1d95;
+      cursor: pointer;
+      transition: all .2s;
+      user-select: none;
+    }
+    .suggestion-prompts .sp-option:hover {
+      background: #ede9fe;
+    }
+    .suggestion-prompts .sp-option.selected {
+      background: #7c3aed;
+      color: #fff;
+      border-color: #7c3aed;
+    }
+    .suggestion-prompts .sp-apply-btn {
+      margin-top: 8px;
+      padding: 6px 16px;
+      background: linear-gradient(135deg, #8b5cf6, #7c3aed);
+      color: #fff;
+      border: none;
+      border-radius: 6px;
+      font-size: 13px;
+      cursor: pointer;
+      transition: opacity .2s;
+    }
+    .suggestion-prompts .sp-apply-btn:hover {
+      opacity: .9;
+    }
+    .suggestion-prompts .sp-apply-btn:disabled {
+      opacity: .5;
+      cursor: not-allowed;
+    }
   </style>
 </head>
 <body>
@@ -404,9 +472,6 @@
             <div v-if="msg.analysis && msg.analysis.summary" class="card-summary">
               设计总结: {{ msg.analysis.summary }}
             </div>
-            <div v-if="msg.analysis && msg.analysis.suggestion" class="card-suggestion">
-              改善建议: {{ msg.analysis.suggestion }}
-            </div>
             <div class="generating-hint">
               <div class="spinner"></div>
               图片生成中…
@@ -434,12 +499,33 @@
             <div v-if="msg.analysis.summary" class="card-summary">
               设计总结: {{ msg.analysis.summary }}
             </div>
-            <div v-if="msg.analysis.suggestion" class="card-suggestion">
-              改善建议: {{ msg.analysis.suggestion }}
-            </div>
             <div v-if="msg.image_path" class="card-image">
               <span class="image-label">{{ msg.image_label }}</span>
               <img :src="msg.image_path" :alt="msg.image_label" />
+            </div>
+            <div v-if="msg.analysis.suggestion" class="card-suggestion">
+              改善建议: {{ msg.analysis.suggestion }}
+            </div>
+            <div v-if="msg.analysis.suggestion_prompts && msg.analysis.suggestion_prompts.length > 0"
+                 class="suggestion-prompts">
+              <div class="sp-title">优化建议（可选择后 Apply）：</div>
+              <div v-for="(dim, dIdx) in msg.analysis.suggestion_prompts" :key="dIdx"
+                   class="sp-dimension">
+                <div class="sp-question">{{ dim.question }}</div>
+                <div class="sp-options">
+                  <span v-for="(opt, oIdx) in dim.options" :key="oIdx"
+                        class="sp-option"
+                        :class="{ selected: isOptionSelected(msg.message_id, dIdx, oIdx) }"
+                        @click="toggleOption(msg.message_id, dIdx, oIdx)">
+                    {{ opt }}
+                  </span>
+                </div>
+              </div>
+              <button class="sp-apply-btn"
+                      @click="applyOptions(msg.message_id, msg.analysis.suggestion_prompts)"
+                      :disabled="getTotalSelectedCount(msg.message_id) === 0 || sending">
+                Apply ({{ getTotalSelectedCount(msg.message_id) }})
+              </button>
             </div>
           </template>
 
@@ -490,6 +576,7 @@ createApp({
     let pollTimer = null
 
     const recording = ref(false)
+    const selectedPrompts = ref(new Map())
     let mediaRecorder = null
     let audioChunks = []
     let currentAudio = null
@@ -505,10 +592,11 @@ createApp({
       })
     }
 
-    async function send() {
-      const text = inputText.value.trim()
-      if (!text) return
-      inputText.value = ''
+    async function send(overrideText) {
+      const isOverride = typeof overrideText === 'string'
+      const text = (isOverride ? overrideText : inputText.value).trim()
+      if (!text || sending.value) return
+      if (!isOverride) inputText.value = ''
       sending.value = true
 
       try {
@@ -543,6 +631,44 @@ createApp({
       } finally {
         sending.value = false
       }
+    }
+
+    function toggleOption(messageId, dimIdx, optIdx) {
+      const msgMap = selectedPrompts.value.get(messageId) || new Map()
+      if (msgMap.get(dimIdx) === optIdx) {
+        msgMap.delete(dimIdx)
+      } else {
+        msgMap.set(dimIdx, optIdx)
+      }
+      selectedPrompts.value.set(messageId, msgMap)
+    }
+
+    function isOptionSelected(messageId, dimIdx, optIdx) {
+      const msgMap = selectedPrompts.value.get(messageId)
+      if (!msgMap) return false
+      return msgMap.get(dimIdx) === optIdx
+    }
+
+    function getTotalSelectedCount(messageId) {
+      const msgMap = selectedPrompts.value.get(messageId)
+      return msgMap ? msgMap.size : 0
+    }
+
+    function applyOptions(messageId, dimensions) {
+      const msgMap = selectedPrompts.value.get(messageId)
+      if (!msgMap || msgMap.size === 0 || sending.value) return
+
+      const parts = []
+      for (const [dimIdx, optIdx] of [...msgMap.entries()].sort((a, b) => a[0] - b[0])) {
+        const dim = dimensions[dimIdx]
+        if (!dim) continue
+        const optText = dim.options[optIdx]
+        if (optText) parts.push(`问：${dim.question} 答：${optText}`)
+      }
+      if (parts.length === 0) return
+
+      selectedPrompts.value.delete(messageId)
+      send(parts.join('\u3002') + '\u3002请参考问答中的建议修改设计')
     }
 
     async function pollAnalysis() {
@@ -713,6 +839,7 @@ createApp({
       messages, inputText, sending, chatContainer, analysisContainer,
       formatTime, send,
       recording, toggleRecording, playAudio,
+      selectedPrompts, toggleOption, isOptionSelected, getTotalSelectedCount, applyOptions,
     }
   }
 }).mount('#app')
